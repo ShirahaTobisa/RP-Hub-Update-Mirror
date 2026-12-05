@@ -7,14 +7,16 @@ const ACCOUNT_A = 'a'.repeat(32);
 const ACCOUNT_B = 'b'.repeat(32);
 const bucket = new FakeR2();
 bucket.seedJson('test-releases/manifest.json', { schema: 1, versions: [{ tag: '2026.10.10.6' }] });
-bucket.seedJson('test-releases/2026.10.10.6/bundle.json', {
+const seedBundle = (extra = {}) => bucket.seedJson('test-releases/2026.10.10.6/bundle.json', {
     format: 'rph-release-bundle-v1', version: '2026.10.10.6',
     worker: "export default { fetch() { return new Response('rph'); } };",
-    assets: [{ path: 'index.html', base64: Buffer.from('<h1>RP</h1>').toString('base64') }, { path: 'DB/styles.css', base64: Buffer.from('a{}').toString('base64') }]
+    assets: [{ path: 'index.html', base64: Buffer.from('<h1>RP</h1>').toString('base64') }, { path: 'DB/styles.css', base64: Buffer.from('a{}').toString('base64') }],
+    ...extra
 });
+seedBundle();
 const env = { MIRROR_BUCKET: bucket };
 
-let accounts, projects, buckets, r2Enabled, takenNames, zones, dnsRecords, objects;
+let accounts, projects, buckets, r2Enabled, takenNames, zones, dnsRecords, objects, namespaces, workersDenied;
 const calls = [];
 const ok = (result) => Response.json({ success: true, result });
 const fail = (status, message, code = 1000) => Response.json({ success: false, errors: [{ code, message }] }, { status });
@@ -27,6 +29,8 @@ function reset() {
     zones = [];
     dnsRecords = [];
     objects = new Map();
+    namespaces = [];
+    workersDenied = false;
     calls.length = 0;
 }
 globalThis.fetch = async (input, init = {}) => {
@@ -65,6 +69,12 @@ globalThis.fetch = async (input, init = {}) => {
     if (path === '/pages/assets/check-missing') return ok(JSON.parse(init.body).hashes);
     if (path === '/pages/assets/upload' || path === '/pages/assets/upsert-hashes') return ok(true);
     if (path.endsWith('/deployments') && method === 'POST') return ok({ id: 'dep-1', url: 'https://dep-1.my-rph-x1.pages.dev' });
+    if (path.endsWith('/workers/durable_objects/namespaces')) return workersDenied ? fail(403, 'Authentication error', 10000) : ok(namespaces);
+    const script = path.match(/\/workers\/scripts\/([\w-]+)$/);
+    if (script && method === 'PUT') {
+        if (!namespaces.length) namespaces.push({ id: 'ns-1', script: script[1], class: 'ChatJob' });
+        return ok({ id: script[1] });
+    }
     return fail(404, `unexpected ${method} ${path}`);
 };
 
@@ -178,6 +188,39 @@ assert.equal(result.body.customDomain.status, 'manual');
 assert.match(result.body.customDomain.message, /CNAME 记录：rph\.other\.org → my-rph-x1\.pages\.dev/);
 assert.equal((await deploy({ ...base, customDomain: 'x.pages.dev' })).status, 400);
 console.log('PASS custom domains are attached; DNS is added only in the same account and never overwritten');
+
+// 后台生成服务：发布包带 chatJobs 时建 Worker 并绑到项目；令牌缺权限时部署照常，结果里说明原因。
+const chatJobs = { name: 'rp-hub-chat-jobs', binding: 'RP_CHAT_JOBS', className: 'ChatJob', compatibilityDate: '2026-07-15', compatibilityFlags: ['durable_object_io_tasks_prevent_eviction'], tag: 'v1', script: 'export class ChatJob {}' };
+const scriptMetadata = () => JSON.parse(calls.find((call) => call.method === 'PUT').body.get('metadata'));
+const productionPatch = () => calls.find((call) => call.method === 'PATCH').body.deployment_configs.production;
+reset();
+result = await deploy(base);
+assert.ok(!('chatJobs' in result.body));
+assert.ok(!calls.some((call) => call.path.includes('/workers/')) && !('durable_object_namespaces' in productionPatch()), 'a bundle without chatJobs sends the same requests as before');
+seedBundle({ chatJobs });
+reset();
+result = await deploy(base);
+assert.deepEqual(result.body.chatJobs, { ready: true }, JSON.stringify(result.body));
+assert.deepEqual(scriptMetadata().migrations, { new_tag: 'v1', steps: [{ new_sqlite_classes: ['ChatJob'] }] });
+assert.deepEqual(productionPatch().durable_object_namespaces, { RP_CHAT_JOBS: { namespace_id: 'ns-1' } });
+const chatOrder = calls.map((call) => `${call.method} ${call.path.replace(ACCOUNT_A, 'A')}`);
+assert.ok(chatOrder.indexOf('PUT /accounts/A/workers/scripts/rp-hub-chat-jobs') < chatOrder.indexOf('PATCH /accounts/A/pages/projects/my-rph'));
+assert.ok(chatOrder.indexOf('PATCH /accounts/A/pages/projects/my-rph') < chatOrder.indexOf('POST /accounts/A/pages/projects/my-rph/deployments'));
+reset();
+namespaces = [{ id: 'ns-old', script: 'rp-hub-chat-jobs', class: 'ChatJob' }];
+result = await deploy(base);
+assert.deepEqual(result.body.chatJobs, { ready: true });
+assert.ok(!('migrations' in scriptMetadata()), 'an existing class is not registered again');
+assert.deepEqual(productionPatch().durable_object_namespaces, { RP_CHAT_JOBS: { namespace_id: 'ns-old' } });
+reset();
+workersDenied = true;
+result = await deploy(base);
+assert.equal(result.body.ok, true, JSON.stringify(result.body));
+assert.deepEqual(result.body.chatJobs, { ready: false, error: '令牌缺少「Workers 脚本：编辑」权限' });
+assert.ok(!calls.some((call) => call.method === 'PUT'));
+assert.ok(!('durable_object_namespaces' in productionPatch()));
+seedBundle();
+console.log('PASS the chat jobs worker is installed and bound; a token without Workers permission still deploys and reports why it was not installed');
 
 const page = await mirrorWorker.fetch(new Request('https://mirror.test/deploy'), env);
 const html = await page.text();

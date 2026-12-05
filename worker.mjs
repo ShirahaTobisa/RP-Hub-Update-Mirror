@@ -2356,14 +2356,44 @@ async function resolveDeployAccount(fetchImpl, token, accountId) {
     return account;
 }
 
+// 后台生成服务：建好（或更新）发布包里带的独立 Worker，返回它的 Durable Object 命名空间 id。
+async function ensureChatJobs(fetchImpl, token, account, spec) {
+    const findNamespace = async () => (await cfCall(fetchImpl, token, `/accounts/${account}/workers/durable_objects/namespaces?per_page=1000`))
+        .find((item) => item.script === spec.name && item.class === spec.className);
+    const existing = await findNamespace();
+    const form = new FormData();
+    form.set('metadata', JSON.stringify({
+        main_module: 'worker.js',
+        compatibility_date: spec.compatibilityDate,
+        compatibility_flags: spec.compatibilityFlags,
+        bindings: [{ type: 'durable_object_namespace', name: spec.binding, class_name: spec.className }],
+        // 类只能登记一次：已经有了就不再带迁移。
+        ...(existing ? {} : { migrations: { new_tag: spec.tag, steps: [{ new_sqlite_classes: [spec.className] }] } })
+    }));
+    form.set('worker.js', new File([spec.script], 'worker.js', { type: 'application/javascript+module' }));
+    await cfCall(fetchImpl, token, `/accounts/${account}/workers/scripts/${spec.name}`, { method: 'PUT', body: form });
+    return (existing || await findNamespace()).id;
+}
+
+// 装不上（包括令牌缺权限）只带回原因，不挡部署。
+async function prepareChatJobs(fetchImpl, token, account, spec) {
+    if (!spec) return {};
+    try {
+        return { namespaces: { [spec.binding]: { namespace_id: await ensureChatJobs(fetchImpl, token, account, spec) } }, chatJobs: { ready: true } };
+    } catch (error) {
+        return { chatJobs: { ready: false, error: error.cfStatus === 401 || error.cfStatus === 403 ? '令牌缺少「Workers 脚本：编辑」权限' : error.message } };
+    }
+}
+
 // 绑定存储桶、设置同步密码；令牌作为加密变量存进项目，站点以后用它一键更新。
-function configureProject(fetchImpl, token, account, projectPath, bucketName, password) {
+function configureProject(fetchImpl, token, account, projectPath, bucketName, password, namespaces) {
     return cfCall(fetchImpl, token, projectPath, {
         method: 'PATCH', headers: { 'content-type': 'application/json' },
         body: JSON.stringify({
             deployment_configs: {
                 production: {
                     r2_buckets: { RP_SYNC_R2: { name: bucketName } },
+                    durable_object_namespaces: namespaces,
                     env_vars: {
                         RP_SYNC_PASSWORD: { type: 'secret_text', value: password },
                         CF_API_TOKEN: { type: 'secret_text', value: token },
@@ -2433,7 +2463,8 @@ async function runDeploy(request, env, options) {
             throw error;
         });
     }
-    await configureProject(fetchImpl, token, account, projectPath, syncBucket, password);
+    const chat = await prepareChatJobs(fetchImpl, token, account, bundle.chatJobs);
+    await configureProject(fetchImpl, token, account, projectPath, syncBucket, password, chat.namespaces);
     const deployment = await uploadPagesBundle(fetchImpl, token, account, finalName, bundle);
     const subdomain = project.subdomain || `${finalName}.pages.dev`;
     const domain = customDomain ? await attachCustomDomain(fetchImpl, token, account, finalName, customDomain, subdomain) : null;
@@ -2444,7 +2475,8 @@ async function runDeploy(request, env, options) {
         url: `https://${subdomain}`,
         customDomain: domain,
         deploymentUrl: deployment.url || '',
-        bucketCreated: !existingBucket
+        bucketCreated: !existingBucket,
+        chatJobs: chat.chatJobs
     };
 }
 
@@ -2490,9 +2522,10 @@ async function runMigration(fetchImpl, env, token, account, body) {
     const bucketName = project.deployment_configs?.production?.r2_buckets?.RP_SYNC_R2?.name;
     if (!bucketName) throw new DeployError('该项目没有绑定 RP_SYNC_R2 存储桶，不是魔改版站点。');
     const bundle = await readLatestTestBundle(env.MIRROR_BUCKET);
-    await configureProject(fetchImpl, token, account, projectPath, bucketName, password);
+    const chat = await prepareChatJobs(fetchImpl, token, account, bundle.chatJobs);
+    await configureProject(fetchImpl, token, account, projectPath, bucketName, password, chat.namespaces);
     const deployment = await uploadPagesBundle(fetchImpl, token, account, project.name, bundle);
-    return { ok: true, version: bundle.version, projectName: project.name, url: describeSite(project).url, deploymentUrl: deployment.url || '' };
+    return { ok: true, version: bundle.version, projectName: project.name, url: describeSite(project).url, deploymentUrl: deployment.url || '', chatJobs: chat.chatJobs };
 }
 
 async function handleDeployApi(request, env, options, action) {
@@ -2525,6 +2558,7 @@ const byId=(id)=>document.getElementById(id);
 const status=byId('status'),accountField=byId('accountField'),accountSelect=byId('account');
 function say(text,kind){status.textContent=text;status.className='notice'+(kind?' '+kind:'');status.hidden=!text;}
 async function post(path,body){const response=await fetch(path,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body)});const value=await response.json().catch(()=>({ok:false,error:'HTTP '+response.status}));return value;}
+function showChat(chat){const note=byId('doneChat');note.textContent=chat?(chat.ready?'后台生成服务已装好。':'后台生成服务没装上：'+chat.error):'';note.hidden=!chat;}
 function credentials(){return{token:byId('token').value.trim(),accountId:accountField.hidden?'':accountSelect.value};}
 function renderAccounts(){const box=byId('accountChoices');box.innerHTML='';[...accountSelect.options].forEach((option)=>{const button=document.createElement('button');button.type='button';button.className='btn'+(option.selected?' primary':'');button.setAttribute('aria-pressed',String(option.selected));button.textContent=option.textContent;button.addEventListener('click',()=>{accountSelect.value=option.value;renderAccounts();});box.appendChild(button);});}
 async function askAccount(result){if(result.code!=='CHOOSE_ACCOUNT'&&result.code!=='NEED_ACCOUNT')return false;const list=await post('/api/deploy/accounts',{token:byId('token').value.trim()});accountSelect.innerHTML='';(list.accounts||[]).forEach((item)=>{const option=document.createElement('option');option.value=item.id;option.textContent=item.name+'（'+item.id.slice(0,8)+'…）';accountSelect.appendChild(option);});renderAccounts();if(result.code==='NEED_ACCOUNT'){byId('accountManual').hidden=false;}accountField.hidden=false;say(result.error,'warn');return true;}
@@ -2540,7 +2574,7 @@ byId('token').addEventListener('change',()=>{overwrite=false;});
 byId('project').addEventListener('input',()=>{overwrite=false;});
 form.addEventListener('submit',async(event)=>{event.preventDefault();submit.disabled=true;say('部署中，约需半分钟，请勿关闭页面…');
 try{const result=await post('/api/deploy',payload());
-if(result.ok){say('');byId('doneUrl').href=result.url;byId('doneUrl').textContent=result.url;byId('doneVersion').textContent=result.version;byId('doneDomain').textContent=result.customDomain?('自定义域名 '+result.customDomain.name+'：'+result.customDomain.message):'';byId('doneDomain').hidden=!result.customDomain;byId('doneName').textContent=result.projectName;form.hidden=true;byId('done').hidden=false;return;}
+if(result.ok){say('');byId('doneUrl').href=result.url;byId('doneUrl').textContent=result.url;byId('doneVersion').textContent=result.version;byId('doneDomain').textContent=result.customDomain?('自定义域名 '+result.customDomain.name+'：'+result.customDomain.message):'';byId('doneDomain').hidden=!result.customDomain;showChat(result.chatJobs);byId('doneName').textContent=result.projectName;form.hidden=true;byId('done').hidden=false;return;}
 if(await askAccount(result))return;
 if(result.code==='PROJECT_EXISTS'){if(await ask('覆盖项目',result.error,'覆盖')){overwrite=true;submit.disabled=false;form.requestSubmit();return;}say('已取消，可更换项目名后重新部署。','warn');return;}
 say(result.error||'部署失败','error');}catch(error){say('部署失败：'+error.message,'error');}finally{submit.disabled=false;}});
@@ -2559,14 +2593,14 @@ if(!site){say('请先选择要迁移的站点。','warn');return;}if(byId('passw
 if(!await ask('迁移到测试版','「'+site.value+'」将换成最新测试版，网址、域名和存储桶不变，云端数据不会删除。','迁移'))return;
 submit.disabled=true;say('迁移中，约需半分钟，请勿关闭页面…');
 try{const result=await post('/api/deploy/migrate',{...credentials(),projectName:site.value,password:byId('password').value});
-if(result.ok){say('');byId('doneUrl').href=result.url;byId('doneUrl').textContent=result.url;byId('doneVersion').textContent=result.version;form.hidden=true;byId('done').hidden=false;return;}
+if(result.ok){say('');byId('doneUrl').href=result.url;byId('doneUrl').textContent=result.url;byId('doneVersion').textContent=result.version;showChat(result.chatJobs);form.hidden=true;byId('done').hidden=false;return;}
 if(await askAccount(result))return;say(result.error||'迁移失败','error');}catch(error){say('迁移失败：'+error.message,'error');}finally{submit.disabled=false;}});
 `;
 
 const DEPLOY_TOKEN_FIELDS = `<label class="field">Cloudflare 令牌<small>按「创建令牌」中的步骤创建，分发站不保存令牌</small><input id="token" type="password" autocomplete="off" required></label>
 <div id="accountField" class="field" hidden><span>选择帐户</span><select id="account" hidden></select><div id="accountChoices" class="account-choices"></div><label id="accountManual" class="field" hidden>帐户 ID<small>Cloudflare 后台网址中 dash.cloudflare.com/ 后面的 32 位字符</small><input id="accountManualInput" maxlength="32"></label></div>`;
 const DEPLOY_TOKEN_STEPS = `<li>打开 <a href="https://dash.cloudflare.com/profile/api-tokens" target="_blank" rel="noopener">API 令牌</a> →「创建令牌」→「创建自定义令牌」。</li>
-<li>添加以下三项权限：<br>帐户 → Cloudflare Pages → 编辑<br>帐户 → Workers R2 存储 → 编辑<br>帐户 → 帐户设置 → 读取</li>`;
+<li>添加以下四项权限：<br>帐户 → Cloudflare Pages → 编辑<br>帐户 → Workers R2 存储 → 编辑<br>帐户 → 帐户设置 → 读取<br>帐户 → Workers 脚本 → 编辑</li>`;
 const DEPLOY_TOKEN_USAGE = `<h2>关于令牌</h2>
 <ul>
 <li>令牌会保存为你 Pages 项目中的加密变量 <code>CF_API_TOKEN</code>，用于在站内更新测试版；不需要时可在项目设置中删除。</li>
@@ -2588,7 +2622,7 @@ ${DEPLOY_TOKEN_FIELDS}
 <p id="status" class="notice" hidden></p>
 <div class="actions"><button id="deploy" class="btn primary" type="submit">部署</button></div>
 </form>
-<div id="done" class="card pad" hidden style="margin-top:20px"><h2>部署完成</h2><p class="notes">测试版 <b id="doneVersion"></b> 已部署到 <a id="doneUrl" target="_blank" rel="noopener"></a>，首次打开可能需要等待半分钟。</p><p class="notes">项目名：<code id="doneName"></code></p><p id="doneDomain" class="notes" hidden></p><p class="notes">以后可在站点「云同步 → 测试版更新」中一键更新。</p></div>
+<div id="done" class="card pad" hidden style="margin-top:20px"><h2>部署完成</h2><p class="notes">测试版 <b id="doneVersion"></b> 已部署到 <a id="doneUrl" target="_blank" rel="noopener"></a>，首次打开可能需要等待半分钟。</p><p class="notes">项目名：<code id="doneName"></code></p><p id="doneDomain" class="notes" hidden></p><p id="doneChat" class="notes" hidden></p><p class="notes">以后可在站点「云同步 → 测试版更新」中一键更新。</p></div>
 </section>
 <aside class="card pad side">
 <h2>创建令牌</h2>
@@ -2620,7 +2654,7 @@ ${DEPLOY_TOKEN_FIELDS}
 <p id="status" class="notice" hidden></p>
 </form>
 <div id="done" class="card pad" hidden style="margin-top:20px"><h2>迁移完成</h2><p class="notes">测试版 <b id="doneVersion"></b> 已部署到 <a id="doneUrl" target="_blank" rel="noopener"></a>，首次打开可能需要等待半分钟。接下来：</p>
-<ol class="notes"><li>在每台设备上打开站点，在「云同步」中点击「下载」导入魔改版的云端数据，完成后页面会自动刷新。</li><li>确认数据无误后，照常使用「上传」和「下载」。</li><li>以后可在站点「云同步 → 测试版更新」中一键更新。</li></ol></div>
+<ol class="notes"><li>在每台设备上打开站点，在「云同步」中点击「下载」导入魔改版的云端数据，完成后页面会自动刷新。</li><li>确认数据无误后，照常使用「上传」和「下载」。</li><li>以后可在站点「云同步 → 测试版更新」中一键更新。</li></ol><p id="doneChat" class="notes" hidden></p></div>
 </section>
 <aside class="card pad side">
 <h2>迁移前</h2>
