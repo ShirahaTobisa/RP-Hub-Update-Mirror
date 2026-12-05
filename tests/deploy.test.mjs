@@ -216,7 +216,7 @@ reset();
 workersDenied = true;
 result = await deploy(base);
 assert.equal(result.body.ok, true, JSON.stringify(result.body));
-assert.deepEqual(result.body.chatJobs, { ready: false, error: '令牌缺少「Workers 脚本：编辑」权限' });
+assert.deepEqual(result.body.chatJobs, { ready: false, error: '令牌缺少「帐户 → Workers 脚本 → 编辑」权限' });
 assert.ok(!calls.some((call) => call.method === 'PUT'));
 assert.ok(!('durable_object_namespaces' in productionPatch()));
 seedBundle();
