@@ -2558,7 +2558,7 @@ const byId=(id)=>document.getElementById(id);
 const status=byId('status'),accountField=byId('accountField'),accountSelect=byId('account');
 function say(text,kind){status.textContent=text;status.className='notice'+(kind?' '+kind:'');status.hidden=!text;}
 async function post(path,body){const response=await fetch(path,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body)});const value=await response.json().catch(()=>({ok:false,error:'HTTP '+response.status}));return value;}
-function showChat(chat){const note=byId('doneChat');note.textContent=chat?(chat.ready?'后台生成服务已安装':'后台生成服务安装失败：'+chat.error):'';note.hidden=!chat;}
+function showChat(chat){const note=byId('doneChat');note.textContent=chat?(chat.ready?'后台生成服务已安装':'后台生成服务安装失败：'+chat.error+'。处理后在站点「云同步 → 测试版更新」中更新一次即可安装。'):'';note.hidden=!chat;}
 function credentials(){return{token:byId('token').value.trim(),accountId:accountField.hidden?'':accountSelect.value};}
 function renderAccounts(){const box=byId('accountChoices');box.innerHTML='';[...accountSelect.options].forEach((option)=>{const button=document.createElement('button');button.type='button';button.className='btn'+(option.selected?' primary':'');button.setAttribute('aria-pressed',String(option.selected));button.textContent=option.textContent;button.addEventListener('click',()=>{accountSelect.value=option.value;renderAccounts();});box.appendChild(button);});}
 async function askAccount(result){if(result.code!=='CHOOSE_ACCOUNT'&&result.code!=='NEED_ACCOUNT')return false;const list=await post('/api/deploy/accounts',{token:byId('token').value.trim()});accountSelect.innerHTML='';(list.accounts||[]).forEach((item)=>{const option=document.createElement('option');option.value=item.id;option.textContent=item.name+'（'+item.id.slice(0,8)+'…）';accountSelect.appendChild(option);});renderAccounts();if(result.code==='NEED_ACCOUNT'){byId('accountManual').hidden=false;}accountField.hidden=false;say(result.error,'warn');return true;}
@@ -2600,7 +2600,8 @@ if(await askAccount(result))return;say(result.error||'迁移失败','error');}ca
 const DEPLOY_TOKEN_FIELDS = `<label class="field">Cloudflare 令牌<small>按「创建令牌」中的步骤创建，分发站不保存令牌</small><input id="token" type="password" autocomplete="off" required></label>
 <div id="accountField" class="field" hidden><span>选择帐户</span><select id="account" hidden></select><div id="accountChoices" class="account-choices"></div><label id="accountManual" class="field" hidden>帐户 ID<small>Cloudflare 后台网址中 dash.cloudflare.com/ 后面的 32 位字符</small><input id="accountManualInput" maxlength="32"></label></div>`;
 const DEPLOY_TOKEN_STEPS = `<li>打开 <a href="https://dash.cloudflare.com/profile/api-tokens" target="_blank" rel="noopener">API 令牌</a> →「创建令牌」→「创建自定义令牌」。</li>
-<li>添加以下四项权限：<br>帐户 → Cloudflare Pages → 编辑<br>帐户 → Workers R2 存储 → 编辑<br>帐户 → 帐户设置 → 读取<br>帐户 → Workers 脚本 → 编辑</li>`;
+<li>添加以下四项权限：<br>帐户 → Cloudflare Pages → 编辑<br>帐户 → Workers R2 存储 → 编辑<br>帐户 → 帐户设置 → 读取<br>帐户 → Workers 脚本 → 编辑</li>
+<li>搜索 Workers 时会出现「Workers」和「Workers 脚本」两项，选「Workers 脚本」。</li>`;
 const DEPLOY_TOKEN_USAGE = `<h2>关于令牌</h2>
 <ul>
 <li>令牌会保存为你 Pages 项目中的加密变量 <code>CF_API_TOKEN</code>，用于在站内更新测试版；不需要时可在项目设置中删除。</li>
