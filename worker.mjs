@@ -2600,7 +2600,7 @@ if(await askAccount(result))return;say(result.error||'迁移失败','error');}ca
 const DEPLOY_TOKEN_FIELDS = `<label class="field">Cloudflare 令牌<small>按「创建令牌」中的步骤创建，分发站不保存令牌</small><input id="token" type="password" autocomplete="off" required></label>
 <div id="accountField" class="field" hidden><span>选择帐户</span><select id="account" hidden></select><div id="accountChoices" class="account-choices"></div><label id="accountManual" class="field" hidden>帐户 ID<small>Cloudflare 后台网址中 dash.cloudflare.com/ 后面的 32 位字符</small><input id="accountManualInput" maxlength="32"></label></div>`;
 const DEPLOY_TOKEN_STEPS = `<li>打开 <a href="https://dash.cloudflare.com/profile/api-tokens" target="_blank" rel="noopener">API 令牌</a> →「创建令牌」→「创建自定义令牌」。</li>
-<li>添加以下四项权限：<br>帐户 → Cloudflare Pages → 编辑<br>帐户 → Workers R2 存储 → 编辑<br>帐户 → 帐户设置 → 读取<br>帐户 → Workers 脚本 → 编辑（不是「Workers」）</li>`;
+<li>添加以下四项权限：<br>帐户 → Cloudflare Pages → 编辑<br>帐户 → Workers R2 存储 → 编辑<br>帐户 → 帐户设置 → 读取<br>帐户 → Workers 脚本 → 编辑</li>`;
 const DEPLOY_TOKEN_USAGE = `<h2>关于令牌</h2>
 <ul>
 <li>令牌会保存为你 Pages 项目中的加密变量 <code>CF_API_TOKEN</code>，用于在站内更新测试版；不需要时可在项目设置中删除。</li>
