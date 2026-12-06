@@ -2558,7 +2558,7 @@ const byId=(id)=>document.getElementById(id);
 const status=byId('status'),accountField=byId('accountField'),accountSelect=byId('account');
 function say(text,kind){status.textContent=text;status.className='notice'+(kind?' '+kind:'');status.hidden=!text;}
 async function post(path,body){const response=await fetch(path,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body)});const value=await response.json().catch(()=>({ok:false,error:'HTTP '+response.status}));return value;}
-function showChat(chat){const note=byId('doneChat');note.textContent=chat?(chat.ready?'后台生成服务已安装':'后台生成服务安装失败：'+chat.error+'。处理后在站点「云同步 → 测试版更新」中更新一次即可安装。'):'';note.hidden=!chat;}
+function showChat(chat){const note=byId('doneChat');note.textContent=chat?(chat.ready?'后台生成服务已安装':'后台生成服务安装失败：'+chat.error+'。请新建令牌后重新部署。'):'';note.hidden=!chat;}
 function credentials(){return{token:byId('token').value.trim(),accountId:accountField.hidden?'':accountSelect.value};}
 function renderAccounts(){const box=byId('accountChoices');box.innerHTML='';[...accountSelect.options].forEach((option)=>{const button=document.createElement('button');button.type='button';button.className='btn'+(option.selected?' primary':'');button.setAttribute('aria-pressed',String(option.selected));button.textContent=option.textContent;button.addEventListener('click',()=>{accountSelect.value=option.value;renderAccounts();});box.appendChild(button);});}
 async function askAccount(result){if(result.code!=='CHOOSE_ACCOUNT'&&result.code!=='NEED_ACCOUNT')return false;const list=await post('/api/deploy/accounts',{token:byId('token').value.trim()});accountSelect.innerHTML='';(list.accounts||[]).forEach((item)=>{const option=document.createElement('option');option.value=item.id;option.textContent=item.name+'（'+item.id.slice(0,8)+'…）';accountSelect.appendChild(option);});renderAccounts();if(result.code==='NEED_ACCOUNT'){byId('accountManual').hidden=false;}accountField.hidden=false;say(result.error,'warn');return true;}
@@ -2612,7 +2612,7 @@ function renderDeployHtml() {
     const main = `<div class="submit-layout">
 <section>
 <h1>一键部署</h1>
-<p class="lead">在你的 Cloudflare 帐户中创建 Pages 项目和 R2 存储桶，并部署最新测试版，免费计划即可。已在使用魔改版？请前往<a href="/migrate">魔改版迁移</a>。</p>
+<p class="lead">在你的 Cloudflare 帐户中创建 Pages 项目和 R2 存储桶，并部署最新测试版，免费计划即可。已有测试版站点时，填原来的项目名和同步密码即可覆盖更新。已在使用魔改版？请前往<a href="/migrate">魔改版迁移</a>。</p>
 <form id="deployForm" class="card pad form" style="margin-top:20px">
 ${DEPLOY_TOKEN_FIELDS}
 <label class="field">项目名<small>网址为 <code>项目名.pages.dev</code>；只能包含小写字母、数字和短横线，已被占用时自动加后缀</small><input id="project" maxlength="58" required placeholder="my-rph"></label>
